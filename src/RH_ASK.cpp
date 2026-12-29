@@ -5,23 +5,78 @@
 
 #include <RH_ASK.h>
 #include <RHCRC.h>
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)
+# include <esp_task_wdt.h>
+//# include <driver/adc.h>
+// # include <soc/sens_reg.h>
+// # include <soc/sens_struct.h>
+// # include <soc/rtc_io_struct.h>
+
+// // https://github.com/espressif/esp-idf/blob/8893438f08a295c18ee63f363bd0f6d375c2228a/components/driver/rtc_module.c#L1540
+// uint16_t IRAM_ATTR local_adc1_read(int channel) {
+//     uint16_t adc_value;
+//     SENS.sar_read_ctrl.sar1_dig_force = 0; //adc1_adc_mode_acquire
+//     SENS.sar_meas_wait2.force_xpd_sar = SENS_FORCE_XPD_SAR_PU; //adc_power_on
+//     //adc1_fsm_disable
+//     //channel is set in the  convert function
+//     SENS.sar_meas_wait2.force_xpd_amp = SENS_FORCE_XPD_AMP_PD;
+//     //disable FSM, it's only used by the LNA.
+//     SENS.sar_meas_ctrl.amp_rst_fb_fsm = 0;
+//     SENS.sar_meas_ctrl.amp_short_ref_fsm = 0;
+//     SENS.sar_meas_ctrl.amp_short_ref_gnd_fsm = 0;
+//     SENS.sar_meas_wait1.sar_amp_wait1 = 1;
+//     SENS.sar_meas_wait1.sar_amp_wait2 = 1;
+//     SENS.sar_meas_wait2.sar_amp_wait3 = 1;    
+    
+//     //adc_set_controller ADC_UNIT_1, ADC_CTRL_RTC
+//     SENS.sar_read_ctrl.sar1_dig_force = false;      //RTC controller controls the ADC, not digital controller
+//     SENS.sar_meas_start1.meas1_start_force = true;  //RTC controller controls the ADC,not ulp coprocessor
+//     SENS.sar_meas_start1.sar1_en_pad_force = true;  //RTC controller controls the data port, not ulp coprocessor
+//     SENS.sar_touch_ctrl1.xpd_hall_force = true;     // RTC controller controls the hall sensor power,not ulp coprocessor
+//     SENS.sar_touch_ctrl1.hall_phase_force = true;  
+
+//     //adc_convert
+//     SENS.sar_meas_start1.sar1_en_pad = (1 << channel); // only one channel is selected
+//     while (SENS.sar_slave_addr1.meas_status != 0);
+//     SENS.sar_meas_start1.meas1_start_sar = 0;
+//     SENS.sar_meas_start1.meas1_start_sar = 1;
+//     while (SENS.sar_meas_start1.meas1_done_sar == 0);
+//     adc_value = SENS.sar_meas_start1.meas1_data_sar;
+//     return adc_value;
+// }
+#endif
 
 #ifndef __SAMD51__
 
 #if (RH_PLATFORM == RH_PLATFORM_STM32)
     // Maple etc
 HardwareTimer timer(MAPLE_TIMER);
+#elif defined(ARDUINO_ARCH_RP2040)
 
 #elif defined(BOARD_NAME)
 // ST's Arduino Core STM32, https://github.com/stm32duino/Arduino_Core_STM32
-HardwareTimer timer(TIM1);
+#if defined(RH_HW_TIMER)
+ // Can define your own timer name based on macros defs passed to compiler eg in platformio.ini
+  HardwareTimer timer(RH_HW_TIMER);
+ #else
+  HardwareTimer timer(TIM1);
+ #endif
     
 #elif defined(ARDUINO_ARCH_STM32) || defined(ARDUINO_ARCH_STM32F1) || defined(ARDUINO_ARCH_STM32F3) || defined(ARDUINO_ARCH_STM32F4)
 // Roger Clark Arduino STM32, https://github.com/rogerclarkmelbourne/Arduino_STM32
 // And stm32duino    
 HardwareTimer timer(1);
 
-#elif (RH_PLATFORM == RH_PLATFORM_ESP32)
+#elif defined(ARDUINO_UNOR4_MINIMA) || defined(ARDUINO_UNOR4_WIFI)
+  #include "FspTimer.h"
+  FspTimer ask_timer;
+
+#elif (RH_PLATFORM == RH_PLATFORM_ARDUINO) && defined(RH_CUBE_CELL_BOARD)
+    static TimerEvent_t timer;
+#endif
+
+
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)
 // Michael Cain
 DRAM_ATTR hw_timer_t * timer;
 //jPerotto Non-constant static data from ESP32 https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/general-notes.html#dram-data-ram
@@ -59,6 +114,12 @@ RH_ASK::RH_ASK(uint16_t speed, uint8_t rxPin, uint8_t txPin, uint8_t pttPin, boo
     _txPin(txPin),
 #ifndef RH_ASK_TX_ONLY    
     _rxPin(rxPin),
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)    
+    _rssiAdcPin(0),
+    _rssiAdcChannel(0),
+    _adcValIndex(0),
+    _adcValsLength(0),
+#endif 
     _pttPin(pttPin),
     _rxInverted(false),
     _pttInverted(pttInverted),
@@ -71,6 +132,13 @@ RH_ASK::RH_ASK(uint16_t speed, uint8_t rxPin, uint8_t txPin, uint8_t pttPin, boo
     uint8_t preamble[RH_ASK_PREAMBLE_LEN] = {0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x38, 0x2c};
     memcpy(_txBuf, preamble, sizeof(preamble));
 }
+
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)
+void RH_ASK::setRSSIAdcPin(uint8_t pin, uint8_t channel) {
+    _rssiAdcPin = pin;
+    _rssiAdcChannel = channel;
+}
+#endif 
 
 bool RH_ASK::init()
 {
@@ -89,12 +157,24 @@ bool RH_ASK::init()
  #endif
 #else
     // Set up digital IO pins for arduino
-    pinMode(_txPin, OUTPUT);
+    if(_txPin != 255) {
+      pinMode(_txPin, OUTPUT);
+    }  
 #ifndef RH_ASK_TX_ONLY        
-    pinMode(_rxPin, INPUT);
-    pinMode(_pttPin, OUTPUT);
+    if(_rxPin != 255) {
+        pinMode(_rxPin, INPUT);
+    }
+    if(_pttPin != 255) {
+       pinMode(_pttPin, OUTPUT);
+    }
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)    
+    pinMode(_rssiAdcPin, INPUT);
+#endif    
 #endif
 #endif
+// #if (RH_PLATFORM == RH_PLATFORM_ESP32)
+//     RTCIO.hall_sens.xpd_hall = false; //adc1_hall_enable(false)
+// #endif
 
     // Ready to go
     setModeIdle();
@@ -123,7 +203,7 @@ bool RH_ASK::init()
 // returns 0 & nticks = 0 on fault
 uint8_t RH_ASK::timerCalc(uint16_t speed, uint16_t max_ticks, uint16_t *nticks)
 {
-#if (RH_PLATFORM == RH_PLATFORM_ARDUINO) || (RH_PLATFORM == RH_PLATFORM_GENERIC_AVR8) || (RH_PLATFORM == RH_PLATFORM_ATTINY)
+#if (RH_PLATFORM == RH_PLATFORM_ARDUINO && !defined(ARDUINO_ARCH_RP2040) && !defined(RH_CUBE_CELL_BOARD)) || (RH_PLATFORM == RH_PLATFORM_GENERIC_AVR8) || (RH_PLATFORM == RH_PLATFORM_ATTINY)
     // Clock divider (prescaler) values - 0/3333: error flag
     uint8_t prescaler;     // index into array & return bit value
     unsigned long ulticks; // calculate by ntick overflow
@@ -172,6 +252,14 @@ uint8_t RH_ASK::timerCalc(uint16_t speed, uint16_t max_ticks, uint16_t *nticks)
 #endif
 }
 
+#if defined(RH_PLATFORM_ARDUINO) && defined(ARDUINO_ARCH_RP2040)
+void set_pico_alarm(uint32_t speed)
+{
+    uint32_t period = (1000000 / 8) / speed; // In microseconds
+    uint64_t target = timer_hw->timerawl + period;
+    timer_hw->alarm[RH_ASK_PICO_ALARM_NUM] = (uint32_t) target;
+}
+#endif
 // The idea here is to get 8 timer interrupts per bit period
 void RH_ASK::timerSetup()
 {
@@ -209,7 +297,7 @@ void RH_ASK::timerSetup()
     // ST's Arduino Core STM32, https://github.com/stm32duino/Arduino_Core_STM32
     // Declaration of the callback function changed in 1.9. Sigh
  #if (STM32_CORE_VERSION >= 0x01090000)
-    callback_function_t interrupt();
+    void interrupt();
  #else
     void interrupt(HardwareTimer*); // defined below
  #endif
@@ -331,6 +419,17 @@ void RH_ASK::timerSetup()
     // Enable Timer
     timer->CTRLA |= TCB_ENABLE_bm;
 
+#elif (RH_PLATFORM == RH_PLATFORM_ARDUINO) && defined(RH_CUBE_CELL_BOARD)
+    // Arduino CubeCell board 1.0.0 has non-standard timer support
+    // Forward declaration of the callback below
+    void timer_callback();
+    TimerInit(&timer, timer_callback);
+    // Sigh: This timer takes the timeout in milliseconds, not microseconds. That means the fastest bit rate
+    // we can support is 1000 / 8 = 125 bits per second.
+    uint32_t period = (1000 / 8) / _speed; // In milliseconds
+    TimerSetValue(&timer, period); // mseconds
+    TimerStart(&timer);
+    
 #elif (RH_PLATFORM == RH_PLATFORM_ARDUINO) // Arduino specific
     uint16_t nticks; // number of prescaled ticks needed
     uint8_t prescaler; // Bit values for CS0[2:0]
@@ -408,7 +507,41 @@ void RH_ASK::timerSetup()
     NVIC_EnableIRQ(RH_ASK_DUE_TIMER_IRQ);
     TC_Start(RH_ASK_DUE_TIMER, RH_ASK_DUE_TIMER_CHANNEL);
 
+ #elif defined(ARDUINO_ARCH_RP2040)
+    // Per https://emalliab.wordpress.com/2021/04/18/raspberry-pi-pico-arduino-core-and-timers/
+    hw_set_bits(&timer_hw->inte, 1u << RH_ASK_PICO_ALARM_NUM);
+    void picoInterrupt(); // Forward declaration of interrupt handler
+    irq_set_exclusive_handler(RH_ASK_PICO_ALARM_IRQ, picoInterrupt);
+    irq_set_enabled(RH_ASK_PICO_ALARM_IRQ, true);
+    set_pico_alarm(_speed);
+    
+ #elif defined(ARDUINO_UNOR4_MINIMA) || defined(ARDUINO_UNOR4_WIFI)
+    uint8_t timer_type = GPT_TIMER;
+    int8_t tindex = FspTimer::get_available_timer(timer_type);
+    if (tindex < 0)
+	tindex = FspTimer::get_available_timer(timer_type, true);
+
+    if (tindex < 0)
+	return;
+
+    FspTimer::force_use_of_pwm_reserved_timer();
+    void timer_callback(timer_callback_args_t __attribute((unused)) *p_args); // Forward declaration
+    if (!ask_timer.begin(TIMER_MODE_PERIODIC, timer_type, tindex, _speed * 8, 0.0f, timer_callback))
+	return;
+
+    if (!ask_timer.setup_overflow_irq())
+	return;
+
+    if (!ask_timer.open())
+	return;
+
+    if (!ask_timer.start())
+	return;
+    
  #else
+    uint16_t nticks; // number of prescaled ticks needed
+    uint8_t prescaler; // Bit values for CS0[2:0]
+
     // This is the path for most Arduinos
     // figure out prescaler value and counter match value
   #if defined(RH_ASK_ARDUINO_USE_TIMER2)
@@ -506,10 +639,18 @@ void RH_ASK::timerSetup()
 //    timer0_write(ESP.getCycleCount() + 41660000);
 #elif (RH_PLATFORM == RH_PLATFORM_ESP32)
     void RH_INTERRUPT_ATTR esp32_timer_interrupt_handler(); // Forward declaration
+ #if ESP_ARDUINO_VERSION_MAJOR >= 3
+    // Sigh, this changed, apparently in version 3.
+    timer = timerBegin(_speed * 8);
+    timerAttachInterrupt(timer, &esp32_timer_interrupt_handler);
+    timerAlarm(timer, 1, true, 0);
+ #else
+    // Prior to version 3
     timer = timerBegin(0, 80, true); // Alarm value will be in in us
     timerAttachInterrupt(timer, &esp32_timer_interrupt_handler, true);
     timerAlarmWrite(timer, 1000000 / _speed / 8, true);
     timerAlarmEnable(timer);
+#endif
 #endif
 
 }
@@ -670,6 +811,8 @@ bool RH_INTERRUPT_ATTR RH_ASK::readRx()
 #else
     value = digitalRead(_rxPin);
 #endif
+#ifdef ESP32
+#endif
     return value ^ _rxInverted;
 #else
     return false;
@@ -685,7 +828,9 @@ void RH_INTERRUPT_ATTR RH_ASK::writeTx(bool value)
 //#elif (RH_PLATFORM == RH_PLATFORM_ATTINY_MEGA)
 //    digitalWrite(_txPin, (PinStatus)value);
 #else
-    digitalWrite(_txPin, value);
+    if(_txPin != 255) {
+        digitalWrite(_txPin, value);
+    }
 #endif
 }
 
@@ -703,7 +848,9 @@ void RH_INTERRUPT_ATTR RH_ASK::writePtt(bool value)
     //#elif (RH_PLATFORM == RH_PLATFORM_ATTINY_MEGA)
     //    digitalWrite(_txPin, (PinStatus)(value ^ _pttInverted));
     #else
+    if(_pttPin != 255) {
         digitalWrite(_pttPin, value ^ _pttInverted);
+    }
     #endif
 #endif
 }
@@ -755,6 +902,15 @@ void TC1_Handler()
     TC_GetStatus(RH_ASK_DUE_TIMER, 1);
     thisASKDriver->handleTimerInterrupt();
 }
+
+#elif (RH_PLATFORM == RH_PLATFORM_ARDUINO) && defined(ARDUINO_ARCH_RP2040)
+void picoInterrupt()
+{
+    hw_clear_bits(&timer_hw->intr, 1u << RH_ASK_PICO_ALARM_NUM);
+    set_pico_alarm(thisASKDriver->speed());
+    thisASKDriver->handleTimerInterrupt();
+}
+
 #elif defined(BOARD_NAME)
 // ST's Arduino Core STM32, https://github.com/stm32duino/Arduino_Core_STM32
 // Declaration of the callback function changed in 1.9
@@ -768,12 +924,28 @@ void interrupt(HardwareTimer*)
 {
     thisASKDriver->handleTimerInterrupt();
 }
-#elif (RH_PLATFORM == RH_PLATFORM_ARDUINO) && (defined(ARDUINO_ARCH_STM32) || defined(ARDUINO_ARCH_STM32F1) || defined(ARDUINO_ARCH_STM32F3) || defined(ARDUINO_ARCH_STM32F4))
+#elif (RH_PLATFORM == RH_PLATFORM_ARDUINO) && (defined(ARDUINO_ARCH_STM32) || defined(ARDUINO_ARCH_STM32F1) || defined(ARDUINO_ARCH_STM32F3) || defined(ARDUINO_ARCH_STM32F4) || defined(ARDUINO_ARCH_RP2040))
 // Roger Clark Arduino STM32, https://github.com/rogerclarkmelbourne/Arduino_STM32
 void interrupt()
 {
     thisASKDriver->handleTimerInterrupt();
 }
+
+#elif  defined(ARDUINO_UNOR4_MINIMA) || defined(ARDUINO_UNOR4_WIFI)
+// callback method used by timer
+void timer_callback(timer_callback_args_t __attribute((unused)) *p_args)
+{
+    thisASKDriver->handleTimerInterrupt();
+}
+
+#elif (RH_PLATFORM == RH_PLATFORM_ARDUINO) && defined(RH_CUBE_CELL_BOARD)
+// Cube cell interrupt
+void timer_callback(void)
+{
+    TimerStart(&timer);
+    thisASKDriver->handleTimerInterrupt();
+}
+
 #elif (RH_PLATFORM == RH_PLATFORM_ARDUINO) || (RH_PLATFORM == RH_PLATFORM_GENERIC_AVR8) || (RH_PLATFORM == RH_PLATFORM_ATTINY)
 // This is the interrupt service routine called when timer1 overflows
 // Its job is to output the next bit from the transmitter (every 8 calls)
@@ -833,7 +1005,7 @@ void RH_INTERRUPT_ATTR esp8266_timer_interrupt_handler()
     thisASKDriver->handleTimerInterrupt();
 }
 #elif (RH_PLATFORM == RH_PLATFORM_ESP32)
-void IRAM_ATTR esp32_timer_interrupt_handler()
+void RH_INTERRUPT_ATTR esp32_timer_interrupt_handler()
 {
     thisASKDriver->handleTimerInterrupt();
 }
@@ -877,6 +1049,10 @@ void RH_ASK::validateRxBuf()
 	// Reject and drop the message
 	_rxBad++;
 	_rxBufValid = false;
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)    
+    _adcValsLength = _adcValIndex;
+    _adcValIndex = 0;
+#endif    
 	return;
     }
 
@@ -891,100 +1067,136 @@ void RH_ASK::validateRxBuf()
     {
 	_rxGood++;
 	_rxBufValid = true;
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)    
+    _adcValsLength = _adcValIndex;
+    _adcValIndex = 0;
+#endif    
     }
 #endif    
 }
+
 
 void RH_INTERRUPT_ATTR RH_ASK::receiveTimer()
 {
 #ifndef RH_ASK_TX_ONLY        
     bool rxSample = readRx();
-
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)
+    if(_rssiAdcPin) {
+        if(_adcValIndex == RH_ASK_MAX_ADC_LEN) {
+            //Serial.println(F("Error more then expeced adc reads"));
+        } else {
+            //_adcVals[_adcValIndex++] = local_adc1_read(_rssiAdcChannel);
+            _adcVals[_adcValIndex++] = 0;
+        }
+    }
+#endif
     // Integrate each sample
     if (rxSample)
-	_rxIntegrator++;
+	    _rxIntegrator++;
 
     if (rxSample != _rxLastSample)
     {
-	// Transition, advance if ramp > 80, retard if < 80
-	_rxPllRamp += ((_rxPllRamp < RH_ASK_RAMP_TRANSITION) 
-			   ? RH_ASK_RAMP_INC_RETARD 
-			   : RH_ASK_RAMP_INC_ADVANCE);
-	_rxLastSample = rxSample;
-    }
-    else
-    {
-	// No transition
-	// Advance ramp by standard 20 (== 160/8 samples)
-	_rxPllRamp += RH_ASK_RAMP_INC;
-    }
-    if (_rxPllRamp >= RH_ASK_RX_RAMP_LEN)
-    {
-	// Add this to the 12th bit of _rxBits, LSB first
-	// The last 12 bits are kept
-	_rxBits >>= 1;
+        // Transition, advance if ramp > 80, retard if < 80
+        _rxPllRamp += ((_rxPllRamp < RH_ASK_RAMP_TRANSITION) 
+                ? RH_ASK_RAMP_INC_RETARD 
+                : RH_ASK_RAMP_INC_ADVANCE);
+        _rxLastSample = rxSample;
+        }
+        else
+        {
+        // No transition
+        // Advance ramp by standard 20 (== 160/8 samples)
+        _rxPllRamp += RH_ASK_RAMP_INC;
+        }
+        if (_rxPllRamp >= RH_ASK_RX_RAMP_LEN)
+        {
+        // Add this to the 12th bit of _rxBits, LSB first
+        // The last 12 bits are kept
+        _rxBits >>= 1;
 
-	// Check the integrator to see how many samples in this cycle were high.
-	// If < 5 out of 8, then its declared a 0 bit, else a 1;
-	if (_rxIntegrator >= 5)
-	    _rxBits |= 0x800;
+        // Check the integrator to see how many samples in this cycle were high.
+        // If < 5 out of 8, then its declared a 0 bit, else a 1;
+        if (_rxIntegrator >= 5)
+            _rxBits |= 0x800;
 
-	_rxPllRamp -= RH_ASK_RX_RAMP_LEN;
-	_rxIntegrator = 0; // Clear the integral for the next cycle
+        _rxPllRamp -= RH_ASK_RX_RAMP_LEN;
+        _rxIntegrator = 0; // Clear the integral for the next cycle
 
-	if (_rxActive)
-	{
-	    // We have the start symbol and now we are collecting message bits,
-	    // 6 per symbol, each which has to be decoded to 4 bits
-	    if (++_rxBitCount >= 12)
-	    {
-		// Have 12 bits of encoded message == 1 byte encoded
-		// Decode as 2 lots of 6 bits into 2 lots of 4 bits
-		// The 6 lsbits are the high nybble
-		uint8_t this_byte = 
-		    (symbol_6to4(_rxBits & 0x3f)) << 4 
-		    | symbol_6to4(_rxBits >> 6);
+        if (_rxActive)
+        {
+            // We have the start symbol and now we are collecting message bits,
+            // 6 per symbol, each which has to be decoded to 4 bits
+            if (++_rxBitCount >= 12)
+            {
+                // Have 12 bits of encoded message == 1 byte encoded
+                // Decode as 2 lots of 6 bits into 2 lots of 4 bits
+                // The 6 lsbits are the high nybble
+                uint8_t this_byte = 
+                    (symbol_6to4(_rxBits & 0x3f)) << 4 
+                    | symbol_6to4(_rxBits >> 6);
 
-		// The first decoded byte is the byte count of the following message
-		// the count includes the byte count and the 2 trailing FCS bytes
-		// REVISIT: may also include the ACK flag at 0x40
-		if (_rxBufLen == 0)
-		{
-		    // The first byte is the byte count
-		    // Check it for sensibility. It cant be less than 7, since it
-		    // includes the byte count itself, the 4 byte header and the 2 byte FCS
-		    _rxCount = this_byte;
-		    if (_rxCount < 7 || _rxCount > RH_ASK_MAX_PAYLOAD_LEN)
-		    {
-			// Stupid message length, drop the whole thing
-			_rxActive = false;
-			_rxBad++;
-                        return;
-		    }
-		}
-		_rxBuf[_rxBufLen++] = this_byte;
+                // The first decoded byte is the byte count of the following message
+                // the count includes the byte count and the 2 trailing FCS bytes
+                // REVISIT: may also include the ACK flag at 0x40
+                if (_rxBufLen == 0)
+                {
+                    // The first byte is the byte count
+                    // Check it for sensibility. It cant be less than 7, since it
+                    // includes the byte count itself, the 4 byte header and the 2 byte FCS
+                    _rxCount = this_byte;
+                    if (_rxCount < 7 || _rxCount > RH_ASK_MAX_PAYLOAD_LEN)
+                    {
+                    // Stupid message length, drop the whole thing
+                    _rxActive = false;
+                    _rxBad++;
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)    
+                    _adcValsLength = _adcValIndex;
+                    _adcValIndex = 0;
+#endif                    
+                    return;
+                    }
+                }
+                _rxBuf[_rxBufLen++] = this_byte;
 
-		if (_rxBufLen >= _rxCount)
-		{
-		    // Got all the bytes now
-		    _rxActive = false;
-		    _rxBufFull = true;
-		    setModeIdle();
-		}
-		_rxBitCount = 0;
-	    }
-	}
-	// Not in a message, see if we have a start symbol
-	else if (_rxBits == RH_ASK_START_SYMBOL)
-	{
-	    // Have start symbol, start collecting message
-	    _rxActive = true;
-	    _rxBitCount = 0;
-	    _rxBufLen = 0;
-	}
+                if (_rxBufLen >= _rxCount)
+                {
+                    // Got all the bytes now
+                    _rxActive = false;
+                    _rxBufFull = true;
+                    setModeIdle();
+                }
+                _rxBitCount = 0;
+            }
+        }
+        // Not in a message, see if we have a start symbol
+        else if (_rxBits == RH_ASK_START_SYMBOL)
+        {
+            // Have start symbol, start collecting message
+            _rxActive = true;
+            _rxBitCount = 0;
+            _rxBufLen = 0;
+        }
     }
 #endif    
 }
+
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)            
+int RH_ASK::getLastRSSI(int& maxValue) {
+    uint32_t rssi = 0;
+    maxValue = 0;
+    if(_adcValsLength) {
+        Serial.printf("Adc vals lenght: %d\n", _adcValsLength);
+        for(int i=0;i<_adcValsLength;i++) {
+            rssi+=_adcVals[i];
+            if(_adcVals[i] > maxValue) {
+                maxValue = _adcVals[i];
+            }         
+        }
+        rssi /= _adcValsLength;
+    }
+    return (int)rssi;
+}
+#endif
 
 void RH_INTERRUPT_ATTR RH_ASK::transmitTimer()
 {

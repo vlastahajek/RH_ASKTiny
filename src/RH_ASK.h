@@ -12,19 +12,22 @@
 // ********* Feature switches *************
 //
 // Uncomment the define RH_ASK_TX_ONLY bellow to save RAM (~82 bytes)  in case of transmitting only
-//#define RH_ASK_TX_ONLY    
+#if RH_PLATFORM == RH_PLATFORM_ATTINY
+#define RH_ASK_TX_ONLY   
+#endif
+
  
 // RH_ASK on ATtiny8x uses Timer 0 to generate interrupts 8 times per bit interval. 
 // Timer 0 is used by Arduino platform for millis()/micros() which is used by delay()
 // Uncomment the define RH_ASK_ATTINY_USE_TIMER1 bellow, if you want to use Timer 1 instead of Timer 0 on ATtiny
 // Timer 1 is also used by some other libraries, e.g. Servo. Alway check usage of Timer 1 before enabling this.
-//#define RH_ASK_ATTINY_USE_TIMER1
+#define RH_ASK_ATTINY_USE_TIMER1
 
 // *********************************************
 
 // Maximum message length (including the headers, byte count and FCS) we are willing to support
 // This is pretty arbitrary
-#define RH_ASK_MAX_PAYLOAD_LEN 67
+#define RH_ASK_MAX_PAYLOAD_LEN 27
 
 // The length of the headers we add (To, From, Id, Flags)
 // The headers are inside the payload and are therefore protected by the FCS
@@ -71,6 +74,7 @@
 /// This is the number of 6 bit nibbles in the preamble
 #define RH_ASK_PREAMBLE_LEN 8
 
+#define RH_ASK_MAX_ADC_LEN (((RH_ASK_MAX_PAYLOAD_LEN * 2) + RH_ASK_PREAMBLE_LEN)*8)
 /////////////////////////////////////////////////////////////////////
 /// \class RH_ASK RH_ASK.h <RH_ASK.h>
 /// \brief Driver to send and receive unaddressed, unreliable datagrams via inexpensive ASK (Amplitude Shift Keying) or 
@@ -342,7 +346,7 @@ public:
     void           setModeTx();
 
     /// dont call this it used by the interrupt handler
-    RH_INTERRUPT_ATTR void            handleTimerInterrupt();
+    void RH_INTERRUPT_ATTR            handleTimerInterrupt();
 
     /// Returns the current speed in bits per second
     /// \return The current speed in bits per second
@@ -353,6 +357,13 @@ public:
     uint32_t _timerIncrement;
 #endif
 
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)
+    // TODO ESP32 pin2channel mapping
+    void setRSSIAdcPin(uint8_t pin, uint8_t channel);
+
+
+    int getLastRSSI(int& maxValue);
+#endif
 protected:
     /// Helper function for calculating timer ticks
     uint8_t         timerCalc(uint16_t speed, uint16_t max_ticks, uint16_t *nticks);
@@ -392,8 +403,14 @@ protected:
 #ifndef RH_ASK_TX_ONLY
     /// The configure receiver pin
     uint8_t         _rxPin;
-
-
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)        
+    /// The configure ADC ping for readigng RSSI
+    uint8_t         _rssiAdcPin;
+    uint8_t         _rssiAdcChannel;
+    volatile uint8_t         _adcValIndex;
+    volatile uint8_t         _adcValsLength;
+    uint16_t        _adcVals[RH_ASK_MAX_ADC_LEN];
+#endif    
     /// The configured transmitter enable pin
     uint8_t         _pttPin;
 
