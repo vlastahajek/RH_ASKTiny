@@ -94,6 +94,11 @@ DRAM_ATTR hw_timer_t * timer;
 
 // Interrupt handler uses this to find the most recently initialised instance of this driver
 static RH_ASK* thisASKDriver;
+#if (RH_PLATFORM == RH_PLATFORM_ESP32) && !defined(RH_ASK_TX_ONLY)
+// ESP32: a second receiver driven by the same timer interrupt (same speed),
+// e.g. to compare two radio modules side by side
+static RH_ASK* secondASKDriver;
+#endif
 
 // 4 bit to 6 bit symbol converter table
 // Used to convert the high and low nybbles of the transmitted data
@@ -144,6 +149,19 @@ bool RH_ASK::init()
 {
     if (!RHGenericDriver::init())
 	return false;
+#if (RH_PLATFORM == RH_PLATFORM_ESP32) && !defined(RH_ASK_TX_ONLY)
+    if (thisASKDriver && thisASKDriver != this)
+    {
+        // second receiver: shares the running timer, so it needs the same speed
+        if (_speed != thisASKDriver->_speed || (secondASKDriver && secondASKDriver != this))
+            return false;
+        if(_rxPin != 255)
+            pinMode(_rxPin, INPUT);
+        setModeIdle();
+        secondASKDriver = this;
+        return true;
+    }
+#endif
     thisASKDriver = this;
 
 #if (RH_PLATFORM == RH_PLATFORM_GENERIC_AVR8)
@@ -1008,6 +1026,10 @@ void RH_INTERRUPT_ATTR esp8266_timer_interrupt_handler()
 void RH_INTERRUPT_ATTR esp32_timer_interrupt_handler()
 {
     thisASKDriver->handleTimerInterrupt();
+#ifndef RH_ASK_TX_ONLY
+    if (secondASKDriver)
+        secondASKDriver->handleTimerInterrupt();
+#endif
 }
 #elif (RH_PLATFORM == RH_PLATFORM_ATTINY_MEGA)
 ISR(RH_ATTINY_MEGA_ASK_TIMER_VECTOR)
@@ -1163,6 +1185,10 @@ void RH_INTERRUPT_ATTR RH_ASK::receiveTimer()
                     // Got all the bytes now
                     _rxActive = false;
                     _rxBufFull = true;
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)
+                    _lastRxStartMs = _rxStartMs;
+                    _lastRxEndMs = millis();
+#endif
                     setModeIdle();
                 }
                 _rxBitCount = 0;
@@ -1173,6 +1199,9 @@ void RH_INTERRUPT_ATTR RH_ASK::receiveTimer()
         {
             // Have start symbol, start collecting message
             _rxActive = true;
+#if (RH_PLATFORM == RH_PLATFORM_ESP32)
+            _rxStartMs = millis();
+#endif
             _rxBitCount = 0;
             _rxBufLen = 0;
         }

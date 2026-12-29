@@ -363,6 +363,12 @@ public:
 
 
     int getLastRSSI(int& maxValue);
+
+#ifndef RH_ASK_TX_ONLY
+    /// millis() at the start symbol and at the last byte of the most recently
+    /// completed message (valid or not), for sampling an external RSSI source
+    void getLastRxWindow(uint32_t& startMs, uint32_t& endMs) { startMs = _lastRxStartMs; endMs = _lastRxEndMs; }
+#endif
 #endif
 protected:
     /// Helper function for calculating timer ticks
@@ -410,6 +416,9 @@ protected:
     volatile uint8_t         _adcValIndex;
     volatile uint8_t         _adcValsLength;
     uint16_t        _adcVals[RH_ASK_MAX_ADC_LEN];
+    volatile uint32_t _rxStartMs = 0;
+    volatile uint32_t _lastRxStartMs = 0;
+    volatile uint32_t _lastRxEndMs = 0;
 #endif    
     /// The configured transmitter enable pin
     uint8_t         _pttPin;
